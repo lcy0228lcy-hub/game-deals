@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>게임 최저가</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#17181c;--sub:#6b7080;--line:#e3e5ea;--hi:#d92d4a}
+@media (prefers-color-scheme:dark){:root{--bg:#111216;--card:#1b1d23;--fg:#eceef2;--sub:#9aa0ae;--line:#2c2f38;--hi:#ff6b81}}
+body{margin:0 auto;max-width:720px;padding:16px;background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif}
+h1{margin:8px 0 4px;font-size:24px}
+.sub,footer{color:var(--sub);font-size:13px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
+input,select{padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);font-size:15px}
+input[type=search]{flex:1;min-width:160px}
+article{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:10px}
+h2{margin:0 0 8px;font-size:16px}
+a{color:inherit}
+.offer{display:flex;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid var(--line);text-decoration:none}
+.best{font-weight:700}
+.cut{color:var(--hi);margin-right:8px}
+.tag{font-size:12px;color:var(--hi);border:1px solid var(--hi);border-radius:4px;padding:1px 5px;margin-left:6px}
+summary{cursor:pointer;color:var(--sub);font-size:13px;padding-top:6px}
+</style>
+</head>
+<body>
+<h1>🎮 게임 최저가</h1>
+<div class="sub" id="status">불러오는 중…</div>
+<div class="bar">
+  <input type="search" id="q" placeholder="게임 검색">
+  <select id="platform"><option value="">전체</option><option>PC</option><option>Switch</option></select>
+  <select id="sort"><option value="pop">인기순</option><option value="cut">할인율순</option><option value="price">낮은 가격순</option></select>
+  <label><input type="checkbox" id="sale"> 할인만</label>
+</div>
+<main id="list"></main>
+<footer>
+  <p>PC 가격 데이터: <a href="https://isthereanydeal.com" target="_blank" rel="noopener">IsThereAnyDeal</a> · Steam · 닌텐도 스토어</p>
+  <p>하루 한 번 갱신되므로 실제 가격과 다를 수 있습니다. 구매 전 상점에서 가격, 지역 제한, 한국어 지원을 확인하세요. 각 상점과 무관한 비공식 페이지입니다.</p>
+</footer>
+<script>
+const $ = id => document.getElementById(id);
+let games = [];
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text != null) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+const money = (v, c) => new Intl.NumberFormat("ko-KR", {style: "currency", currency: c}).format(v);
+const krw = g => g.offers.filter(o => o.currency === "KRW").sort((a, b) => a.price - b.price);
+
+function row(o, best) {
+  const a = el("a", null, "offer" + (best ? " best" : ""));
+  if (/^https:\/\//.test(o.url)) a.href = o.url;
+  a.target = "_blank";
+  a.rel = "noopener";
+  const right = el("span");
+  if (o.cut > 0) right.append(el("span", "-" + o.cut + "%", "cut"));
+  right.append(money(o.price, o.currency));
+  a.append(el("span", o.shop + " ↗"), right);
+  return a;
+}
+
+function card(g) {
+  const box = el("article"), title = el("h2", g.title), local = krw(g);
+  title.append(el("span", g.platform, "tag"));
+  const best = local[0];
+  if (best && best.cut > 0 && g.low && g.low.currency === "KRW" && best.price <= g.low.amount)
+    title.append(el("span", "역대 최저", "tag"));
+  box.append(title);
+  if (best) box.append(row(best, true));
+  const rest = local.slice(1), foreign = g.offers.filter(o => o.currency !== "KRW");
+  if (rest.length || foreign.length) {
+    const more = el("details");
+    more.append(el("summary", "다른 상점 " + (rest.length + foreign.length) + "곳" + (foreign.length ? " (외화 가격 포함)" : "")));
+    [...rest, ...foreign].forEach(o => more.append(row(o)));
+    box.append(more);
+  }
+  if (!g.offers.length) box.append(el("div", "판매 중인 가격 정보 없음", "sub"));
+  if (g.ends) box.append(el("div", "할인 종료: " + new Date(g.ends).toLocaleString("ko-KR", {timeZone: "Asia/Seoul"}), "sub"));
+  return box;
+}
+
+function render() {
+  const q = $("q").value.trim().toLowerCase(), p = $("platform").value, sort = $("sort").value;
+  const cut = g => krw(g)[0]?.cut ?? 0, price = g => krw(g)[0]?.price ?? Infinity;
+  const shown = games.filter(g => g.title.toLowerCase().includes(q) && (!p || g.platform === p) && (!$("sale").checked || cut(g) > 0));
+  if (sort === "cut") shown.sort((a, b) => cut(b) - cut(a));
+  if (sort === "price") shown.sort((a, b) => price(a) - price(b));
+  $("list").replaceChildren(...shown.map(card));
+  if (!shown.length) $("list").append(el("p", "조건에 맞는 게임이 없습니다.", "sub"));
+}
+
+["q", "platform", "sort", "sale"].forEach(id => $(id).addEventListener("input", render));
+fetch("data.json", {cache: "no-store"})
+  .then(r => { if (!r.ok) throw new Error(); return r.json(); })
+  .then(d => {
+    games = d.games;
+    $("status").textContent = "마지막 갱신: " + d.updated + " (한국시간)" + (d.stale.length ? " · " + d.stale.join(", ") + " 갱신 실패" : "");
+    render();
+  })
+  .catch(() => $("status").textContent = "아직 가격 데이터가 없습니다.");
+</script>
+</body>
+</html>
