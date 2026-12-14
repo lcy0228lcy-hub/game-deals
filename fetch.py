@@ -1,5 +1,5 @@
 """하루 한 번 가격을 모아 site/data.json 을 만듭니다. (표준 라이브러리만 사용)"""
-import json, os, sys, time, urllib.error, urllib.parse, urllib.request
+import html, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -65,24 +65,41 @@ def steam_prices(appids):
     return result
 
 
-def pc_games(key):
-    popular = itad("/stats/most-popular/v1", key, limit=LIMIT)
-    ids = [g["id"] for g in popular]
-    prices = {p["id"]: p for p in itad("/games/prices/v3", key, ids, country=COUNTRY)}
+def steam_top_sellers():
+    """Steam 한국 판매 순위 (상점 검색 화면, 비공식). (appid, 이름) 목록."""
+    found = {}
+    for start in (0, 100, 200):
+        query = urllib.parse.urlencode({
+            "filter": "topsellers", "category1": 998, "cc": "kr", "l": "koreana",
+            "start": start, "count": 100, "infinite": 1})
+        page = request(f"https://store.steampowered.com/search/results/?{query}")
+        for row in re.findall(r"<a\s[^>]*data-ds-appid=.*?</a>", page["results_html"], re.S):
+            appid = re.search(r'data-ds-appid="(\d+)"', row)  # 묶음 상품은 제외
+            title = re.search(r'<span class="title">(.*?)</span>', row, re.S)
+            if appid and title:
+                found.setdefault(int(appid.group(1)), html.unescape(title.group(1)).strip())
+    if not found:
+        raise RuntimeError("Steam 판매 순위를 읽지 못했습니다")
+    return list(found.items())
 
-    appids = {}
-    for game_id in ids:
+
+def pc_games(key):
+    ranked = steam_top_sellers()
+    steam = steam_prices([appid for appid, _ in ranked])
+    ranked = [(appid, title) for appid, title in ranked if appid in steam][:LIMIT]  # 무료 게임 제외
+
+    ids, prices = {}, {}
+    if key:
         try:
-            appid = itad("/games/info/v2", key, id=game_id).get("appid")
-            if appid:
-                appids[game_id] = appid
-        except RuntimeError as e:
-            print("게임 정보 건너뜀:", e, file=sys.stderr)
-    steam = steam_prices(list(appids.values()))
+            ids = itad("/lookup/id/shop/61/v1", key, [f"app/{appid}" for appid, _ in ranked])
+            wanted = [i for i in ids.values() if i]
+            prices = {p["id"]: p for p in itad("/games/prices/v3", key, wanted, country=COUNTRY)}
+        except RuntimeError as e:  # 다른 상점을 못 읽어도 Steam 가격은 보여줌
+            print("ITAD 건너뜀:", e, file=sys.stderr)
 
     games = []
-    for g in popular:
-        info = prices.get(g["id"], {})
+    for appid, title in ranked:
+        info = prices.get(ids.get(f"app/{appid}"), {})
         offers = [{
             "shop": d["shop"]["name"],
             "price": d["price"]["amount"],
@@ -90,41 +107,10 @@ def pc_games(key):
             "currency": d["price"]["currency"],
             "cut": d["cut"],
             "url": d["url"],
-        } for d in info.get("deals", [])]
-        official = steam.get(appids.get(g["id"]))
-        if official:  # Steam 은 상점에서 직접 확인한 원화 가격을 우선
-            offers = [o for o in offers if o["shop"] != "Steam"] + [official]
+        } for d in info.get("deals", []) if d["shop"]["name"] != "Steam"]
         low = (info.get("historyLow") or {}).get("all")
-        games.append({"id": g["id"], "title": g["title"], "platform": "PC",
-                      "offers": offers, "low": low})
-    return games
-
-
-def nintendo_games():
-    wanted = json.loads((ROOT / "nintendo.json").read_text(encoding="utf-8"))
-    by_id = {str(g["nsuid"]): g["title"] for g in wanted}
-    games = []
-    for group in chunks(list(by_id), 50):
-        query = urllib.parse.urlencode(
-            {"country": COUNTRY, "lang": "ko", "ids": ",".join(group)}, safe=",")
-        response = request(f"https://api.ec.nintendo.com/v1/price?{query}")
-        for p in response.get("prices", []):
-            regular = p.get("regular_price")
-            if not regular:
-                continue
-            sale = p.get("discount_price")
-            now = int(float((sale or regular)["raw_value"]))
-            full = int(float(regular["raw_value"]))
-            nsuid = str(p["title_id"])
-            games.append({
-                "id": nsuid, "title": by_id[nsuid], "platform": "Switch", "low": None,
-                "ends": sale.get("end_datetime") if sale else None,
-                "offers": [{
-                    "shop": "닌텐도 스토어", "price": now, "regular": full, "currency": "KRW",
-                    "cut": round(100 * (full - now) / full) if full else 0,
-                    "url": f"https://ec.nintendo.com/KR/ko/titles/{nsuid}",
-                }],
-            })
+        games.append({"id": f"steam-{appid}", "title": title, "platform": "PC",
+                      "offers": offers + [steam[appid]], "low": low})
     return games
 
 
@@ -148,30 +134,17 @@ def notify(old, new, webhook):
 
 def main():
     old = json.loads(OUT.read_text(encoding="utf-8"))["games"] if OUT.exists() else []
-    games, errors = [], []
-
+    old = [g for g in old if g["platform"] == "PC"]
     key = os.environ.get("ITAD_API_KEY")
-    sources = [("Switch", nintendo_games)]
-    if key:
-        sources.insert(0, ("PC", lambda: pc_games(key)))
-    else:
-        errors.append("PC: ITAD_API_KEY 가 없습니다")
-
-    for platform, load in sources:
-        try:
-            games += load()
-        except Exception as e:  # 한쪽이 실패해도 다른 쪽은 갱신
-            errors.append(f"{platform}: {type(e).__name__}: {e}")
-            games += [g for g in old if g["platform"] == platform]
-
-    for message in errors:
-        print(message, file=sys.stderr)
+    if not key:
+        print("ITAD_API_KEY 가 없어 Steam 가격만 수집합니다", file=sys.stderr)
+    games = pc_games(key)  # 실패하면 여기서 멈추고 어제 페이지가 유지됨
     if not games:
         sys.exit("수집된 게임이 없습니다")
 
     now = datetime.now(timezone(timedelta(hours=9)))
     OUT.write_text(json.dumps({"updated": now.strftime("%Y-%m-%d %H:%M"),
-                               "stale": [m.split(":")[0] for m in errors], "games": games},
+                               "games": games},
                               ensure_ascii=False), encoding="utf-8")
     print(f"{len(games)}개 게임 저장")
 

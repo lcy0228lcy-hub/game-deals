@@ -28,13 +28,13 @@ summary{cursor:pointer;color:var(--sub);font-size:13px;padding-top:6px}
 <div class="sub" id="status">불러오는 중…</div>
 <div class="bar">
   <input type="search" id="q" placeholder="게임 검색">
-  <select id="platform"><option value="">전체</option><option>PC</option><option>Switch</option></select>
-  <select id="sort"><option value="pop">인기순</option><option value="cut">할인율순</option><option value="price">낮은 가격순</option></select>
+  <select id="sort"><option value="pop">판매 순위</option><option value="cut">할인율순</option><option value="price">낮은 가격순</option></select>
   <label><input type="checkbox" id="sale"> 할인만</label>
 </div>
 <main id="list"></main>
 <footer>
-  <p>PC 가격 데이터: <a href="https://isthereanydeal.com" target="_blank" rel="noopener">IsThereAnyDeal</a> · Steam · 닌텐도 스토어</p>
+  <p>PC 목록 기준: Steam 한국 판매 순위의 유료 게임 최대 100개.</p>
+  <p>PC 가격 데이터: <a href="https://isthereanydeal.com" target="_blank" rel="noopener">IsThereAnyDeal</a> · Steam</p>
   <p>하루 한 번 갱신되므로 실제 가격과 다를 수 있습니다. 구매 전 상점에서 가격, 지역 제한, 한국어 지원을 확인하세요. 각 상점과 무관한 비공식 페이지입니다.</p>
 </footer>
 <script>
@@ -64,7 +64,6 @@ function row(o, best) {
 
 function card(g) {
   const box = el("article"), title = el("h2", g.title), local = krw(g);
-  title.append(el("span", g.platform, "tag"));
   const best = local[0];
   if (best && best.cut > 0 && g.low && g.low.currency === "KRW" && best.price <= g.low.amount)
     title.append(el("span", "역대 최저", "tag"));
@@ -78,26 +77,25 @@ function card(g) {
     box.append(more);
   }
   if (!g.offers.length) box.append(el("div", "판매 중인 가격 정보 없음", "sub"));
-  if (g.ends) box.append(el("div", "할인 종료: " + new Date(g.ends).toLocaleString("ko-KR", {timeZone: "Asia/Seoul"}), "sub"));
   return box;
 }
 
 function render() {
-  const q = $("q").value.trim().toLowerCase(), p = $("platform").value, sort = $("sort").value;
+  const q = $("q").value.trim().toLowerCase(), sort = $("sort").value;
   const cut = g => krw(g)[0]?.cut ?? 0, price = g => krw(g)[0]?.price ?? Infinity;
-  const shown = games.filter(g => g.title.toLowerCase().includes(q) && (!p || g.platform === p) && (!$("sale").checked || cut(g) > 0));
+  const shown = games.filter(g => g.title.toLowerCase().includes(q) && (!$("sale").checked || cut(g) > 0));
   if (sort === "cut") shown.sort((a, b) => cut(b) - cut(a));
   if (sort === "price") shown.sort((a, b) => price(a) - price(b));
   $("list").replaceChildren(...shown.map(card));
   if (!shown.length) $("list").append(el("p", "조건에 맞는 게임이 없습니다.", "sub"));
 }
 
-["q", "platform", "sort", "sale"].forEach(id => $(id).addEventListener("input", render));
+["q", "sort", "sale"].forEach(id => $(id).addEventListener("input", render));
 fetch("data.json", {cache: "no-store"})
   .then(r => { if (!r.ok) throw new Error(); return r.json(); })
   .then(d => {
-    games = d.games;
-    $("status").textContent = "마지막 갱신: " + d.updated + " (한국시간)" + (d.stale.length ? " · " + d.stale.join(", ") + " 갱신 실패" : "");
+    games = d.games.filter(g => g.platform === "PC");
+    $("status").textContent = "마지막 갱신: " + d.updated + " (한국시간)";
     render();
   })
   .catch(() => $("status").textContent = "아직 가격 데이터가 없습니다.");
